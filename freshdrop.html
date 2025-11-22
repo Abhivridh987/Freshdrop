@@ -1,0 +1,328 @@
+<!--
+frsshdrop_website.html
+Single-file frontend + included server example (Node.js) below.
+
+USAGE:
+1) Save the HTML portion as `index.html` and host on GitHub Pages / Netlify / Vercel (static hosting).
+2) Deploy the Node.js server (the server.js code included at the end) to a server (Railway, Render, Heroku, or DigitalOcean App) and set environment variables as instructed.
+3) Point the frontend fetch endpoints (/create-order, /verify-payment) to your deployed server URL.
+
+Files included below in this single document:
+- index.html (frontend)
+- server.js (Node/Express backend example for Razorpay order creation, verification, and WhatsApp message send via Twilio/WATI)
+
+IMPORTANT: Replace all placeholder keys and URLs with your real keys. Do NOT commit secret keys to public repos.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Frsshdrop — Laundry for Students</title>
+  <style>
+    :root{--accent:#1976d2;--muted:#666}
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:0;background:#f6f9fb;color:#111}
+    .container{max-width:900px;margin:28px auto;padding:20px;background:#fff;border-radius:10px;box-shadow:0 6px 20px rgba(20,30,50,0.06)}
+    h1{margin:0 0 8px;font-size:24px}
+    p.lead{margin:0 0 18px;color:var(--muted)}
+    label{display:block;margin:12px 0 6px;font-weight:600}
+    input[type=text],input[type=tel],select{width:100%;padding:10px;border-radius:6px;border:1px solid #e5e7eb}
+    .row{display:flex;gap:12px}
+    .col{flex:1}
+    .plans{display:flex;gap:12px;margin-top:8px}
+    .plan{flex:1;padding:12px;border-radius:8px;border:1px solid #e6eef8;text-align:center}
+    .plan input{margin-right:6px}
+    .addons{display:flex;gap:8px;flex-wrap:wrap}
+    .addon{padding:8px 10px;border-radius:8px;border:1px solid #eee}
+    .total{margin-top:18px;padding:12px;background:#f1f8ff;border-radius:8px}
+    button{background:var(--accent);color:#fff;padding:10px 14px;border:0;border-radius:8px;font-weight:600;cursor:pointer}
+    .muted{color:var(--muted);font-size:14px}
+    .small{font-size:13px;color:#333}
+    .coming{opacity:0.8;font-size:13px}
+    .footer{margin-top:18px;font-size:13px;color:var(--muted)}
+    .success{background:#e8f5e9;border:1px solid #c8e6c9;padding:12px;border-radius:8px;margin-top:12px}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Frsshdrop — Student Laundry</h1>
+    <p class="lead">Affordable laundry made easy. Enter your details, pick a plan, pay securely and you'll get WhatsApp confirmation with your Order ID and pickup date.</p>
+
+    <form id="orderForm">
+      <label for="name">Your Name</label>
+      <input id="name" name="name" type="text" required placeholder="Full name">
+
+      <label for="whatsapp">WhatsApp Number (with country code)</label>
+      <input id="whatsapp" name="whatsapp" type="tel" required placeholder="e.g. +919876543210">
+
+      <label>Choose Wash Plan</label>
+      <div class="plans">
+        <label class="plan"><input type="radio" name="plan" value="69" required> Basic — ₹69</label>
+        <label class="plan"><input type="radio" name="plan" value="99"> Standard — ₹99</label>
+        <label class="plan"><input type="radio" name="plan" value="139"> Premium — ₹139</label>
+      </div>
+
+      <label>Add-ons (optional)</label>
+      <div class="addons">
+        <label class="addon"><input type="checkbox" name="addon_ironing" value="99"> Ironing +₹99</label>
+        <label class="addon"><input type="checkbox" name="addon_express" value="99"> Express 1-Day +₹99</label>
+      </div>
+
+      <label for="coupon">Coupon Code</label>
+      <input id="coupon" name="coupon" type="text" placeholder="Enter coupon e.g. FRESH10">
+
+      <div class="total" id="totalBox">
+        <div class="row"><div class="col small">Subtotal</div><div id="subtotal" class="small">₹0</div></div>
+        <div class="row"><div class="col small">Discount</div><div id="discount" class="small">₹0</div></div>
+        <hr>
+        <div class="row"><div class="col" style="font-weight:700">Total</div><div id="total" style="font-weight:700">₹0</div></div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;gap:12px;align-items:center">
+        <button id="payBtn" type="button">Pay Now</button>
+        <div class="muted">Or subscribe later: <strong>Premium Monthly ₹299</strong> (Coming soon)</div>
+      </div>
+
+      <div id="message" class="success" style="display:none"></div>
+    </form>
+
+    <div class="footer">
+      <div>Contact: WhatsApp (your number) · Instagram: @frsshdrop</div>
+      <div style="margin-top:6px" class="coming">Coming soon: Student Gear | Student Swap | Study Hub</div>
+    </div>
+  </div>
+
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+  // --- Frontend logic: calculate totals, coupon, call server to create Razorpay order ---
+  const form = document.getElementById('orderForm');
+  const subtotalEl = document.getElementById('subtotal');
+  const discountEl = document.getElementById('discount');
+  const totalEl = document.getElementById('total');
+  const messageEl = document.getElementById('message');
+  const payBtn = document.getElementById('payBtn');
+
+  function parseIntSafe(v){return v?parseInt(v,10):0}
+  function calculate(){
+    const plan = document.querySelector('input[name="plan"]:checked');
+    let subtotal = plan?parseIntSafe(plan.value):0;
+    if(document.querySelector('input[name="addon_ironing"]:checked')) subtotal += 99;
+    if(document.querySelector('input[name="addon_express"]:checked')) subtotal += 99;
+    const coupon = document.getElementById('coupon').value.trim();
+    let discount = 0;
+    if(coupon.toUpperCase() === 'FRESH10' && subtotal>=10) discount = 10;
+    subtotalEl.textContent = '₹' + subtotal;
+    discountEl.textContent = '₹' + discount;
+    totalEl.textContent = '₹' + (subtotal - discount);
+    return {subtotal, discount, total: subtotal-discount};
+  }
+
+  // Recalculate on interaction
+  form.addEventListener('change', calculate);
+  document.getElementById('coupon').addEventListener('input', calculate);
+  calculate();
+
+  // Configure your backend API base URL (deploy the server and replace this URL)
+  // Example: const API_BASE = 'https://your-server.example.com';
+  const API_BASE = '';
+
+  payBtn.addEventListener('click', async ()=>{
+    messageEl.style.display='none';
+    // Basic form validation
+    const name = document.getElementById('name').value.trim();
+    const whatsapp = document.getElementById('whatsapp').value.trim();
+    const plan = document.querySelector('input[name="plan"]:checked');
+    if(!name || !whatsapp || !plan){ alert('Please enter name, WhatsApp and select a plan'); return; }
+
+    const {subtotal, discount, total} = calculate();
+    if(total <= 0){ alert('Total must be > 0'); return; }
+
+    // If you didn't deploy backend, we fallback to opening Razorpay Payment Page with amount param
+    // BUT best practice: create order on server and get order_id (secure). See server.js sample below.
+
+    try{
+      // 1) Create order on server
+      const payload = {
+        name, whatsapp, plan: parseIntSafe(plan.value), addons: {
+          ironing: !!document.querySelector('input[name="addon_ironing"]:checked'),
+          express: !!document.querySelector('input[name="addon_express"]:checked')
+        }, coupon: document.getElementById('coupon').value.trim(), subtotal, discount, total
+      };
+
+      // If you haven't set API_BASE, we will redirect to a simple Razorpay Checkout page using 'payment_links' is not demonstrated here.
+      if(!API_BASE){
+        alert('This page is ready, but you need to deploy the backend server and set API_BASE in the script. See instructions in the downloaded files.');
+        return;
+      }
+
+      const res = await fetch(API_BASE + '/create-order', {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if(!res.ok) throw new Error(data.message || 'Failed to create order');
+
+      // data must contain {orderId, razorpayKey, amount}
+      const options = {
+        key: data.razorpayKey,
+        amount: data.amount,
+        currency: 'INR',
+        name: 'Frsshdrop',
+        description: 'Laundry Order',
+        order_id: data.orderId,
+        handler: async function (response){
+          // After payment success call server to verify and send WhatsApp
+          const verify = await fetch(API_BASE + '/verify-payment', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({razorpay_order_id:response.razorpay_order_id, razorpay_payment_id:response.razorpay_payment_id, razorpay_signature:response.razorpay_signature})});
+          const verifyResult = await verify.json();
+          if(!verify.ok) throw new Error(verifyResult.message||'Verification failed');
+          messageEl.style.display='block';
+          messageEl.innerHTML = `Payment successful!<br>Order ID: <strong>${verifyResult.frsshid}</strong><br> Pickup Date: <strong>${verifyResult.pickupDate}</strong>\n\nYou will receive a WhatsApp confirmation shortly.`;
+        },
+        prefill: {name: name, contact: whatsapp.replace(/^\+/, '')},
+        theme: {color:'#1976d2'}
+      };
+      const rzp = new Razorpay(options);
+      rzp.open();
+
+    }catch(err){
+      alert('Error: ' + (err.message || err));
+      console.error(err);
+    }
+  });
+</script>
+
+
+<!--
+-------------------------
+Server code (server.js) - Node.js / Express example
+Save as server.js and deploy. This server:
+ - Creates Razorpay order (server-side using secret key)
+ - Verifies payment signature
+ - Generates internal Frsshdrop order ID (FRS-0001)
+ - Sends WhatsApp message via Twilio or WATI (example code)
+
+Install dependencies:
+ npm init -y
+ npm i express body-parser razorpay crypto node-fetch dotenv
+
+Set environment variables:
+ RAZORPAY_KEY_ID=your_key_id
+ RAZORPAY_KEY_SECRET=your_key_secret
+ PORT=3000
+ WHATSAPP_API_URL=https://api.twilio.com/2010-04-01/Accounts/AC.../Messages.json  (or WATI endpoint)
+ WHATSAPP_API_TOKEN=base64_or_bearer_token
+ FROM_WHATSAPP_NUMBER=whatsapp:+1415xxxxxx (your Twilio/WhatsApp number)
+-->
+
+<script type="text/plain">
+// ---------- server.js (example) ----------
+
+/*
+Note: This is example code to deploy on a Node host. Do not commit secrets to a public repo.
+Replace the WhatsApp sending code with your chosen provider (Twilio or WATI). Provider APIs differ.
+*/
+
+const express = require('express');
+const bodyParser = require('body-parser');
+const Razorpay = require('razorpay');
+const crypto = require('crypto');
+const fetch = require('node-fetch');
+require('dotenv').config();
+
+const app = express();
+app.use(bodyParser.json());
+
+const razorpay = new Razorpay({
+  key_id: process.env.RAZORPAY_KEY_ID,
+  key_secret: process.env.RAZORPAY_KEY_SECRET
+});
+
+// Simple in-memory counter for order IDs (for production use a DB)
+let counter = 1;
+function generateFrsshId(){ const id = 'FRS-' + String(counter).padStart(4,'0'); counter++; return id; }
+
+// Helper to compute signature (not strictly needed here)
+function verifySignature(order_id, payment_id, signature){
+  const hmac = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET);
+  hmac.update(order_id + '|' + payment_id);
+  const generated = hmac.digest('hex');
+  return generated === signature;
+}
+
+app.post('/create-order', async (req,res)=>{
+  try{
+    const {name, whatsapp, plan, addons, coupon, subtotal, discount, total} = req.body;
+    // amount in paise
+    const amount = parseInt(total,10) * 100;
+
+    // Create order in Razorpay
+    const order = await razorpay.orders.create({amount, currency:'INR', receipt:'rcpt_' + Date.now()});
+
+    // Store order details in-memory or DB (receipt mapping). Example minimal storage:
+    // In production: store order.id -> details in DB
+
+    res.json({orderId: order.id, razorpayKey: process.env.RAZORPAY_KEY_ID, amount: order.amount});
+  }catch(err){
+    console.error(err);
+    res.status(500).json({message:'Create order failed', err: err.message});
+  }
+});
+
+app.post('/verify-payment', async (req,res)=>{
+  try{
+    const {razorpay_order_id, razorpay_payment_id, razorpay_signature} = req.body;
+
+    // Verify signature
+    if(!verifySignature(razorpay_order_id, razorpay_payment_id, razorpay_signature)){
+      return res.status(400).json({message:'Invalid signature'});
+    }
+
+    // At this point, payment is verified. Create your internal order ID and send WhatsApp message.
+    const frsshid = generateFrsshId();
+    const pickupDate = new Date();
+    pickupDate.setDate(pickupDate.getDate() + 1); // example: next day
+    const pickupDateStr = pickupDate.toDateString();
+
+    // Send WhatsApp message via provider (example using Twilio API - basic form)
+    // For Twilio, you need ACCOUNT SID and AUTH TOKEN; or use WATI with its API token.
+
+    // Example using Twilio REST API via fetch (you can also use twilio npm pkg):
+    // Replace ACCOUNT_SID, AUTH_TOKEN with env vars and construct Basic Auth
+
+    const ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID;
+    const AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN;
+    const FROM = process.env.FROM_WHATSAPP_NUMBER; // e.g. 'whatsapp:+1415xxxxxx'
+    // You need to know the customer's whatsapp number; store it with the order when create-order is called.
+    const customerWhatsApp = req.body.whatsapp || 'whatsapp:+919xxxxxxxxx'; // in production read from DB
+
+    // Twilio example (uncomment and set env vars to use):
+    /*
+    const url = `https://api.twilio.com/2010-04-01/Accounts/${ACCOUNT_SID}/Messages.json`;
+    const params = new URLSearchParams();
+    params.append('From', FROM);
+    params.append('To', customerWhatsApp);
+    params.append('Body', `Thank you for choosing Frsshdrop!\nYour Order ID: ${frsshid}\nPickup Date: ${pickupDateStr}`);
+
+    const resp = await fetch(url, {method:'POST', body:params, headers:{'Authorization':'Basic ' + Buffer.from(ACCOUNT_SID + ':' + AUTH_TOKEN).toString('base64')}});
+    const respJson = await resp.json();
+    console.log('Twilio response', respJson);
+    */
+
+    // Alternatively, if using WATI/API provider, call their message endpoint here.
+
+    // Respond to frontend
+    res.json({ok:true, frsshid, pickupDate: pickupDateStr});
+  }catch(err){
+    console.error(err);
+    res.status(500).json({message:'Verification failed', err:err.message});
+  }
+});
+
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, ()=> console.log('Server listening on', PORT));
+
+// ---------- end server.js ----------
+</script>
+
+</body>
+</html>
